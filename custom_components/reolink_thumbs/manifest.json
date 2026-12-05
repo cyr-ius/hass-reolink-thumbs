@@ -1,6 +1,7 @@
 {
   "domain": "reolink_thumbs",
   "name": "Reolink thumbs",
+  "after_dependencies": ["ffmpeg"],
   "codeowners": ["@cyr-ius"],
   "config_flow": true,
   "dependencies": ["http", "reolink"],

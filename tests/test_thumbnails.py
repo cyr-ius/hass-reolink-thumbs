@@ -18,6 +18,7 @@ from homeassistant.setup import async_setup_component
 from PIL import Image
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.typing import ClientSessionGenerator
+from reolink_aio.exceptions import ReolinkError
 from reolink_aio.typings import VOD_trigger
 
 from custom_components.reolink_thumbs import (
@@ -33,6 +34,7 @@ from custom_components.reolink_thumbs.const import (
 )
 from custom_components.reolink_thumbs.thumbnail import (
     generate_thumbnail,
+    generate_thumbnail_from_jpeg,
     get_normalized_thumb_path,
 )
 
@@ -234,6 +236,65 @@ async def test_view_uses_external_snapshot(
     response = await (await hass_client()).get(_url(hass))
     assert await response.read() == f"{snapshot} True".encode()
     host.api.get_vod_source.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("battery", "moment"),
+    [
+        (False, dt.datetime(2026, 11, 8, 12, 0, 5)),
+        (True, dt.datetime(2026, 11, 8, 12, 0, 0)),
+    ],
+)
+async def test_view_uses_device_snapshot(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    setup: MockConfigEntry,
+    config_dir: Path,
+    host: MagicMock,
+    generate: MagicMock,
+    battery: bool,
+    moment: dt.datetime,
+) -> None:
+    """Test the image of the device is used, without the recording file name."""
+    host.api.supported.side_effect = lambda channel, key: battery
+    host.api.baichuan.snapshot_past = AsyncMock(return_value=b"jpeg")
+    sources: list[bytes] = []
+
+    def fake_generate(link: str, path: Path, image: bool = False) -> bool:
+        sources.append(Path(link).read_bytes())
+        return _fake_generate(link, path, image)
+
+    generate.side_effect = fake_generate
+    with patch(
+        "custom_components.reolink_thumbs.thumbnail.ffmpeg_binary",
+        return_value="/usr/bin/ffmpeg",
+    ):
+        response = await (await hass_client()).get(_url(hass))
+
+    source = (config_dir / THUMB).with_name(f"{THUMB.stem}.src.jpg")
+    assert response.status == 200
+    assert await response.read() == f"{source} True".encode()
+    assert sources == [b"jpeg"]
+    assert not source.exists()
+    host.api.baichuan.snapshot_past.assert_awaited_once_with(
+        0, moment, "sub", "/usr/bin/ffmpeg"
+    )
+    host.api.get_vod_source.assert_not_called()
+
+
+async def test_view_falls_back_to_recording(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    setup: MockConfigEntry,
+    host: MagicMock,
+    generate: MagicMock,
+) -> None:
+    """Test the recording is read if the device gives no image."""
+    host.api.baichuan.snapshot_past = AsyncMock(side_effect=ReolinkError("no cover"))
+    with patch("custom_components.reolink_thumbs.thumbnail.ffmpeg_binary"):
+        response = await (await hass_client()).get(_url(hass))
+    assert await response.read() == f"{VOD_URL} False".encode()
+    host.api.baichuan.snapshot_past.assert_awaited_once()
 
 
 LONG = SimpleNamespace(
@@ -484,6 +545,12 @@ def test_generate_thumbnail_with_ffmpeg(tmp_path: Path) -> None:
     assert generate_thumbnail(str(video), tmp_path / "video.png")
     with Image.open(tmp_path / "video.png") as image:
         assert image.size == (256, 128)
+
+    from_jpeg = tmp_path / "from_jpeg.png"
+    assert generate_thumbnail_from_jpeg(source.read_bytes(), from_jpeg)
+    with Image.open(from_jpeg) as image:
+        assert image.size == (256, 256)
+    assert not from_jpeg.with_name("from_jpeg.src.jpg").exists()
 
     missing = tmp_path / "missing.png"
     assert not generate_thumbnail(str(tmp_path / "missing.jpg"), missing, image=True)

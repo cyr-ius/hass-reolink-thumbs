@@ -55,6 +55,10 @@ THUMBNAIL_WIDTH = 256
 # Longest recording accepted in a thumbnail request
 MAX_RECORDING_DURATION = dt.timedelta(hours=6)
 
+# Moment of the recording shown in the thumbnail. Cameras with mains power
+# record a few seconds before the event, battery cameras start at the event.
+THUMBNAIL_OFFSET = dt.timedelta(seconds=5)
+
 
 class Recording(Protocol):
     """The attributes of a recording needed for its thumbnail."""
@@ -218,6 +222,56 @@ async def _async_find_external_snapshot(
     return snapshot
 
 
+def ffmpeg_binary(hass: HomeAssistant) -> str:
+    """Return the FFmpeg binary configured in Home Assistant."""
+    # Imported here: the ffmpeg component is loaded by the Reolink integration
+    from homeassistant.components.ffmpeg import (  # noqa: PLC0415
+        get_ffmpeg_manager,
+    )
+
+    return get_ffmpeg_manager(hass).binary
+
+
+async def async_device_snapshot(
+    hass: HomeAssistant, host, channel: int, file: Recording
+) -> bytes | None:
+    """Return a JPEG image of the recording taken by the Reolink device.
+
+    The image is requested by time with the Baichuan protocol, so it does not
+    depend on the file name. Since Home Assistant 2026.12 (reolink-aio 0.23.2)
+    the recordings are listed with Baichuan and their file names are no longer
+    accepted by the HTTP playback used by async_vod_source.
+    Returns None if the device or the library cannot give the image.
+    """
+    offset = (
+        dt.timedelta() if host.api.supported(channel, "battery") else THUMBNAIL_OFFSET
+    )
+    duration = file.end_time - file.start_time
+    # The device expects its local wall clock time
+    time = (file.start_time + min(offset, duration / 2)).replace(tzinfo=None)
+    try:
+        return await host.api.baichuan.snapshot_past(
+            channel, time, "sub", ffmpeg_binary(hass)
+        )
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.debug(
+            "No device snapshot for %s at %s, reading the recording: %s",
+            file.file_name,
+            time,
+            err,
+        )
+        return None
+
+
+async def async_vod_source(host, channel: int, file: Recording) -> str:
+    """Return the URL of the recording for FFmpeg."""
+    # Always use the low resolution (sub) stream to save bandwidth and CPU
+    _, reolink_url = await host.api.get_vod_source(
+        channel, file.file_name, "sub", get_vod_type(host)
+    )
+    return reolink_url
+
+
 async def async_thumbnail_source(
     hass: HomeAssistant, host, channel: int, file: Recording
 ) -> tuple[str, bool]:
@@ -228,12 +282,20 @@ async def async_thumbnail_source(
     snapshot = await _async_find_external_snapshot(hass, host, channel, file)
     if snapshot is not None:
         return str(snapshot), True
+    return await async_vod_source(host, channel, file), False
 
-    # Always use the low resolution (sub) stream to save bandwidth and CPU
-    _, reolink_url = await host.api.get_vod_source(
-        channel, file.file_name, "sub", get_vod_type(host)
-    )
-    return reolink_url, False
+
+def generate_thumbnail_from_jpeg(image: bytes, path: Path) -> bool:
+    """Generate thumb file from a JPEG image in memory.
+
+    This function does blocking I/O.
+    """
+    source = path.with_name(f"{path.stem}.src.jpg")
+    try:
+        source.write_bytes(image)
+        return generate_thumbnail(str(source), path, image=True)
+    finally:
+        source.unlink(missing_ok=True)
 
 
 class ThumbnailGenerator:
@@ -331,16 +393,26 @@ class ThumbnailGenerator:
         """Create the thumbnail of a recording."""
         try:
             host = get_host(self.hass, config_entry_id)
-            source, image = await async_thumbnail_source(self.hass, host, channel, file)
             await self.hass.async_add_executor_job(
                 lambda: path.parent.mkdir(parents=True, exist_ok=True)
             )
-            if image:
-                return await asyncio.to_thread(generate_thumbnail, source, path, True)
+            snapshot = await _async_find_external_snapshot(
+                self.hass, host, channel, file
+            )
+            if snapshot is not None:
+                return await asyncio.to_thread(
+                    generate_thumbnail, str(snapshot), path, True
+                )
             semaphore = self._semaphores.setdefault(
                 config_entry_id, asyncio.Semaphore(MAX_PARALLEL_RECORDINGS)
             )
             async with semaphore:
+                image = await async_device_snapshot(self.hass, host, channel, file)
+                if image is not None:
+                    return await asyncio.to_thread(
+                        generate_thumbnail_from_jpeg, image, path
+                    )
+                source = await async_vod_source(host, channel, file)
                 return await asyncio.to_thread(generate_thumbnail, source, path)
         except Exception as e:  # noqa: BLE001
             _LOGGER.error(

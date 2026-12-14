@@ -2770,7 +2770,7 @@ wheels = [
 
 [[package]]
 name = "reolink-aio"
-version = "0.23.2"
+version = "0.23.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -2779,9 +2779,9 @@ dependencies = [
     { name = "pycryptodomex" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/05/6d/ebeefbdc25e108d247b7a625c1f9db19abb5bf95ea23b3cad7d2e56a556e/reolink_aio-0.23.2.tar.gz", hash = "sha256:96ac781063e3c9bedae0480e87faa4aae549c773d03e6581731276c5aa2f696d", size = 156525, upload-time = "2026-11-23T16:27:21.896Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c8/ab/0067a68cb33b1b5d6ef562f0a5a1860d111abd4f55fe38d3d1a5329a1d16/reolink_aio-0.23.3.tar.gz", hash = "sha256:48a38f32b142e5ea81c787d0da78bca72b8fe2b8367f81676992031a8bf33830", size = 158279, upload-time = "2026-12-07T09:17:02.091Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d8/d5/919e5ebedfc5ca82af96d56750b1ce5598ed50290610574a5b7a046b685a/reolink_aio-0.23.2-py3-none-any.whl", hash = "sha256:19795273472c516c7815d1fce1bf54b5c6425b774084b3ef0762e62c7c0366d0", size = 155365, upload-time = "2026-11-23T16:27:20.479Z" },
+    { url = "https://files.pythonhosted.org/packages/d5/b3/33e155212d5e35f4bff04e4ba5139f0abbaffb4f6b3eb94c549ce68855dc/reolink_aio-0.23.3-py3-none-any.whl", hash = "sha256:497f92e634cd4247ae328b09bcb809b574bd298462e3425684b42b0f4668840c", size = 157107, upload-time = "2026-12-07T09:17:00.784Z" },
 ]
 
 [[package]]

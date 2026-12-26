@@ -59,6 +59,11 @@ MAX_RECORDING_DURATION = dt.timedelta(hours=6)
 # record a few seconds before the event, battery cameras start at the event.
 THUMBNAIL_OFFSET = dt.timedelta(seconds=5)
 
+# Credentials in URLs: the user info and the parameters added by reolink-aio
+_CREDENTIALS = re.compile(
+    r"(://)[^/?#\s]*(?=@)|([?&](?:token|user|password)=)[^&\s]*", re.IGNORECASE
+)
+
 
 class Recording(Protocol):
     """The attributes of a recording needed for its thumbnail."""
@@ -121,6 +126,11 @@ def get_vod_type(host) -> VodRequestType:
     return VodRequestType.PLAYBACK
 
 
+def redact_credentials(text: str) -> str:
+    """Mask the credentials of URLs in a text, so that it can be logged."""
+    return _CREDENTIALS.sub(r"\1\2***", text)
+
+
 def generate_thumbnail(link: str, path: Path, image: bool = False) -> bool:
     """Generate thumb file from a recording or, if image is True, a still image.
 
@@ -128,7 +138,11 @@ def generate_thumbnail(link: str, path: Path, image: bool = False) -> bool:
     thumbnail behind. Returns True if the thumbnail was created.
     This function does blocking I/O.
     """
-    _LOGGER.debug("Starting FFmpeg for thumbnail - URL: %s, Output: %s", link, path)
+    # The URL of a recording contains the session token of the device
+    safe_link = redact_credentials(link)
+    _LOGGER.debug(
+        "Starting FFmpeg for thumbnail - URL: %s, Output: %s", safe_link, path
+    )
     temp_path = path.with_name(f"{path.stem}.tmp{path.suffix}")
 
     if image:
@@ -152,19 +166,22 @@ def generate_thumbnail(link: str, path: Path, image: bool = False) -> bool:
             process.kill()
             process.communicate()
             _LOGGER.warning(
-                "FFmpeg did not finish within %s s for %s", FFMPEG_TIMEOUT, link
+                "FFmpeg did not finish within %s s for %s", FFMPEG_TIMEOUT, safe_link
             )
             return False
 
         if process.returncode:
             _LOGGER.error(
                 "FFmpeg error creating thumbnail for %s: %s",
-                link,
-                stderr.decode("utf8", "replace").strip() or "N/A",
+                safe_link,
+                # FFmpeg repeats the URL in its messages
+                redact_credentials(stderr.decode("utf8", "replace").strip()) or "N/A",
             )
             return False
         if not temp_path.exists():
-            _LOGGER.warning("FFmpeg did not create thumbnail %s from %s", path, link)
+            _LOGGER.warning(
+                "FFmpeg did not create thumbnail %s from %s", path, safe_link
+            )
             return False
 
         os.replace(temp_path, path)
@@ -172,8 +189,12 @@ def generate_thumbnail(link: str, path: Path, image: bool = False) -> bool:
         return True
 
     except Exception as e:  # noqa: BLE001
+        # No traceback: it would repeat the unmasked message of the exception
         _LOGGER.error(
-            "Unexpected error creating thumbnail for %s: %s", link, e, exc_info=True
+            "Unexpected error creating thumbnail for %s: %s: %s",
+            safe_link,
+            type(e).__name__,
+            redact_credentials(str(e)),
         )
         return False
     finally:

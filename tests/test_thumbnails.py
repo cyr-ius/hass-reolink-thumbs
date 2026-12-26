@@ -16,8 +16,8 @@ import pytest
 from homeassistant.core import HomeAssistant
 from homeassistant.setup import async_setup_component
 from PIL import Image
-from pytest_homeassistant_custom_component.common import MockConfigEntry
-from pytest_homeassistant_custom_component.typing import ClientSessionGenerator
+from pytest_homeassistant.common import MockConfigEntry
+from pytest_homeassistant.typing import ClientSessionGenerator
 from reolink_aio.exceptions import ReolinkError
 from reolink_aio.typings import VOD_trigger
 
@@ -36,6 +36,7 @@ from custom_components.reolink_thumbs.thumbnail import (
     generate_thumbnail,
     generate_thumbnail_from_jpeg,
     get_normalized_thumb_path,
+    redact_credentials,
 )
 
 TZ = dt.timezone(dt.timedelta(hours=1))
@@ -43,6 +44,7 @@ FILE_NAME = "Mp4Record/2026-11-08/RecM01_20261108_120000_120100_0_1.mp4"
 THUMB = Path(".cache/reolink_thumbs/Mp4Record/2026-11-08/Rec01_20261108_120100.png")
 LEGACY_THUMB = Path("www/recordings/Mp4Record/2026-11-08/Rec01_20261108_120100.png")
 VOD_URL = "rtmp://camera/vod"
+TOKEN_URL = "http://camera/api.cgi?cmd=Playback&source=a.mp4&token=s3cret"
 ENTRY_ID = "cam1"
 
 
@@ -606,3 +608,68 @@ def test_generate_thumbnail_unexpected_error(tmp_path: Path) -> None:
         side_effect=OSError("boom"),
     ):
         assert not generate_thumbnail("input", tmp_path / "thumb.png")
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("/media/snap@home/a?token.jpg", "/media/snap@home/a?token.jpg"),
+        (
+            "http://cam/api.cgi?cmd=Playback&token=s3cret&start=1",
+            "http://cam/api.cgi?cmd=Playback&token=***&start=1",
+        ),
+        (
+            "rtmp://cam/vod?user=s3cret&password=s3cret",
+            "rtmp://cam/vod?user=***&password=***",
+        ),
+        ("rtsp://{}@cam:554/x".format("admin:s3cret"), "rtsp://***@cam:554/x"),
+        (
+            "a http://c/?token=s3cret\nb &TOKEN=s3cret c",
+            "a http://c/?token=***\nb &TOKEN=*** c",
+        ),
+    ],
+)
+def test_redact_credentials(text: str, expected: str) -> None:
+    """Test credentials are masked and the rest of the text is kept."""
+    assert redact_credentials(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("process", "error", "message"),
+    [
+        (
+            {"communicate": [subprocess.TimeoutExpired("x", 30), (b"", b"")]},
+            None,
+            "did not finish",
+        ),
+        (
+            {
+                "returncode": 1,
+                "communicate": [(b"", f"Error opening {TOKEN_URL}.".encode())],
+            },
+            None,
+            "Error opening",
+        ),
+        ({}, None, "did not create"),
+        ({}, OSError(f"Cannot run {TOKEN_URL}"), "Cannot run"),
+    ],
+    ids=["timeout", "ffmpeg-error", "no-output", "exception"],
+)
+def test_generate_thumbnail_does_not_log_token(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    process: dict,
+    error: Exception | None,
+    message: str,
+) -> None:
+    """Test the session token of the device is never written to the log."""
+    caplog.set_level("DEBUG")
+    with patch("custom_components.reolink_thumbs.thumbnail.ffmpeg.input") as inp:
+        _run_async(inp).return_value = _mock_process(**process)
+        _run_async(inp).side_effect = error
+        assert not generate_thumbnail(TOKEN_URL, tmp_path / "thumb.png")
+    # FFmpeg still gets the complete URL
+    assert inp.call_args.args == (TOKEN_URL,)
+    assert message in caplog.text
+    assert "http://camera/api.cgi?cmd=Playback" in caplog.text
+    assert "s3cret" not in caplog.text
